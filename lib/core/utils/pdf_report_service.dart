@@ -12,6 +12,16 @@ import 'export_service_io.dart'
 class PdfReportService {
   PdfReportService._();
 
+  /// Hard cap on reading-history rows rendered in the PDF. The history table
+  /// is the most expensive section to lay out; capping it keeps export time
+  /// bounded no matter how many readings exist (CSV export has the full list).
+  static const int maxHistoryRows = 2000;
+
+  /// Rows per generated history block. A single spanning table over many
+  /// pages is laid out quadratically and hits MultiPage's 20-page assert, so
+  /// the history is generated in small blocks that each yield to the UI.
+  static const int _historyChunkSize = 250;
+
   static Future<void> exportPdf({
     required List<EnergyLogEntity> logs,
     required String title,
@@ -20,7 +30,7 @@ class PdfReportService {
     List<EnergyLogEntity>? ratchetLogs,
     double? facRate,
   }) async {
-    final doc = buildDocument(
+    final doc = await buildDocument(
       logs: logs,
       title: title,
       subtitle: subtitle,
@@ -28,20 +38,31 @@ class PdfReportService {
       ratchetLogs: ratchetLogs,
       facRate: facRate,
     );
-    final bytes = await doc.save();
+    final bytes = await doc.save(enableEventLoopBalancing: true);
     await save.saveBytes(bytes, 'ems_report.pdf', 'application/pdf');
   }
 
+  static pw.Widget _footer(pw.Context context) => pw.Align(
+    alignment: pw.Alignment.bottomRight,
+    child: pw.Text(
+      'Page ${context.pageNumber} of ${context.pagesCount}  ·  PowerEMS',
+      style: pw.TextStyle(fontSize: 8, color: PdfColors.grey600),
+    ),
+  );
+
   /// Builds the full report document (kept separate from the save so it can
   /// be exercised in tests / web).
-  static pw.Document buildDocument({
+  ///
+  /// Async because the reading-history table is generated in chunks and
+  /// yields to the event loop between chunks so the UI stays responsive.
+  static Future<pw.Document> buildDocument({
     required List<EnergyLogEntity> logs,
     required String title,
     String? subtitle,
     String? companyName,
     List<EnergyLogEntity>? ratchetLogs,
     double? facRate,
-  }) {
+  }) async {
     final doc = pw.Document();
     final breakdown = logs.isNotEmpty
         ? BillCalculator.calculate(
@@ -58,13 +79,7 @@ class PdfReportService {
       pw.MultiPage(
         pageFormat: PdfPageFormat.a4,
         margin: const pw.EdgeInsets.all(32),
-        footer: (context) => pw.Align(
-          alignment: pw.Alignment.bottomRight,
-          child: pw.Text(
-            'Page ${context.pageNumber} of ${context.pagesCount}  ·  PowerEMS',
-            style: pw.TextStyle(fontSize: 8, color: PdfColors.grey600),
-          ),
-        ),
+        footer: _footer,
         build: (context) => [
           pw.Header(
             level: 0,
@@ -156,14 +171,91 @@ class PdfReportService {
               _conclusionSection(intelligence, breakdown),
             ],
           ],
-          // PAGE 6+ · Reading history (spanning table, safe to split)
-          pw.NewPage(),
+        ],
+      ),
+    );
+
+    // PAGE 6+ · Reading history. Generated as separate small MultiPages so each
+    // block stays well under the page assert and lays out in linear time, and
+    // each block yields to the event loop so the page never freezes while a
+    // large history is exported.
+    final sorted = List<EnergyLogEntity>.from(logs)
+      ..sort((a, b) => b.loggedAt.compareTo(a.loggedAt));
+    final totalRows = sorted.length;
+    final rows = totalRows > maxHistoryRows
+        ? sorted.sublist(0, maxHistoryRows)
+        : sorted;
+    final truncated = totalRows > rows.length;
+
+    if (rows.isEmpty) {
+      doc.addPage(
+        _historyBlock(rows: const [], isFirst: true, isLast: true),
+      );
+      return doc;
+    }
+
+    for (var start = 0; start < rows.length; start += _historyChunkSize) {
+      final end = start + _historyChunkSize < rows.length
+          ? start + _historyChunkSize
+          : rows.length;
+      final isFirst = start == 0;
+      final isLast = end >= rows.length;
+      doc.addPage(
+        _historyBlock(
+          rows: rows.sublist(start, end),
+          isFirst: isFirst,
+          isLast: isLast,
+          includedRows: rows.length,
+          totalRows: totalRows,
+          truncated: truncated,
+        ),
+      );
+      if (!isLast) {
+        // Let Flutter/browser paint a frame before laying out the next block.
+        await Future<void>.delayed(const Duration(milliseconds: 16));
+      }
+    }
+
+    return doc;
+  }
+
+  static pw.MultiPage _historyBlock({
+    required List<EnergyLogEntity> rows,
+    required bool isFirst,
+    required bool isLast,
+    int includedRows = 0,
+    int? totalRows,
+    bool truncated = false,
+  }) {
+    return pw.MultiPage(
+      pageFormat: PdfPageFormat.a4,
+      margin: const pw.EdgeInsets.all(32),
+      // 250 rows ≈ 8 pages; generous headroom while still bounding bad data.
+      maxPages: 40,
+      footer: _footer,
+      build: (context) => [
+        if (isFirst) ...[
           pw.Text(
             'Reading History',
             style: pw.TextStyle(fontSize: 13, fontWeight: pw.FontWeight.bold),
           ),
           pw.SizedBox(height: 8),
-          _readingsTable(logs),
+          if (truncated && totalRows != null)
+            pw.Padding(
+              padding: const pw.EdgeInsets.only(bottom: 6),
+              child: pw.Text(
+                'Showing the latest $includedRows of $totalRows readings. '
+                'Export CSV for the full list.',
+                style: pw.TextStyle(
+                  fontSize: 8,
+                  fontWeight: pw.FontWeight.bold,
+                  color: PdfColors.amber900,
+                ),
+              ),
+            ),
+        ],
+        _readingsTable(rows),
+        if (isLast) ...[
           pw.SizedBox(height: 6),
           pw.Text(
             'Daily estimate = energy + duty + tax + ToD for that reading only. '
@@ -171,10 +263,8 @@ class PdfReportService {
             style: pw.TextStyle(fontSize: 7, color: PdfColors.grey600),
           ),
         ],
-      ),
+      ],
     );
-
-    return doc;
   }
 
   /// Auto checks run before the report is trusted. Failures produce an
@@ -923,14 +1013,28 @@ class PdfReportService {
       pw.SizedBox(height: 6),
     ];
 
+    // Down-sample very long series (e.g. an all-time export) — a chart with
+    // thousands of points is slow to lay out and unreadable at print size.
+    const maxChartPoints = 365;
+    final series = i.pfSeries.length > maxChartPoints
+        ? [
+            for (var k = 0; k < i.pfSeries.length; k += (i.pfSeries.length / maxChartPoints).ceil())
+              i.pfSeries[k],
+            if ((i.pfSeries.length - 1) %
+                    (i.pfSeries.length / maxChartPoints).ceil() !=
+                0)
+              i.pfSeries.last,
+          ]
+        : i.pfSeries;
+
     // Distinct calendar days — the FixedAxis x-axis MUST span at least two
     // different values or the pdf chart divides by zero (NaN crash).
-    final distinctDays = i.pfSeries.map((s) => s.date.day).toSet().toList()
+    final distinctDays = series.map((s) => s.date.day).toSet().toList()
       ..sort();
 
     if (distinctDays.length >= 2) {
       final data = <pw.PointChartValue>[
-        for (final s in i.pfSeries)
+        for (final s in series)
           pw.PointChartValue(s.date.day.toDouble(), s.pf),
       ];
 
@@ -1008,6 +1112,16 @@ class PdfReportService {
   }
 
   static pw.Widget _anomaliesSection(EnergyIntelligence i) {
+    // Listing every low-PF event can be hundreds of rows for a large export,
+    // which blows past a single page. Show the most recent ones and a count;
+    // the full detail lives in the Reading History table.
+    const maxEventsShown = 12;
+    final events = i.lowPfEvents;
+    final shown = events.length > maxEventsShown
+        ? events.sublist(events.length - maxEventsShown)
+        : events;
+    final hidden = events.length - shown.length;
+
     return pw.Column(
       crossAxisAlignment: pw.CrossAxisAlignment.start,
       children: [
@@ -1016,13 +1130,25 @@ class PdfReportService {
           style: pw.TextStyle(fontSize: 12, fontWeight: pw.FontWeight.bold),
         ),
         pw.SizedBox(height: 6),
-        if (i.lowPfEvents.isEmpty && i.flaggedInvalid == 0)
+        if (events.isEmpty && i.flaggedInvalid == 0)
           pw.Text(
             'No anomalies detected in the available readings.',
             style: pw.TextStyle(fontSize: 8.5, color: PdfColors.grey700),
           )
         else ...[
-          for (final e in i.lowPfEvents)
+          if (hidden > 0)
+            pw.Padding(
+              padding: const pw.EdgeInsets.symmetric(vertical: 2),
+              child: pw.Text(
+                'Showing latest ${shown.length} of ${events.length} low-PF events:',
+                style: pw.TextStyle(
+                  fontSize: 8.5,
+                  fontWeight: pw.FontWeight.bold,
+                  color: PdfColors.grey700,
+                ),
+              ),
+            ),
+          for (final e in shown)
             pw.Padding(
               padding: const pw.EdgeInsets.symmetric(vertical: 2),
               child: pw.Row(

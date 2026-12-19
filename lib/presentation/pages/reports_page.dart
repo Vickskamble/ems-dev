@@ -17,6 +17,7 @@ import '../../core/widgets/app_card.dart';
 import '../../core/widgets/app_section.dart';
 import '../../core/widgets/app_states.dart';
 import '../../core/widgets/month_filter_bar.dart';
+import '../../core/widgets/pdf_export_dialog.dart';
 import '../../data/repositories/meter_repository.dart';
 import '../../domain/entities/energy_log_entity.dart';
 import '../bloc/energy_bloc.dart';
@@ -210,22 +211,26 @@ class _ReportsContentState extends State<_ReportsContent> {
                       onPressed: () async {
                         final entities = _visibleLogs;
                         try {
-                          await PdfReportService.exportPdf(
-                            logs: entities,
-                            title: 'Energy Management Report',
-                            subtitle:
-                                '${entities.length} reading(s) — '
-                                '${_selection.label}${_meter != null ? ', $_meter' : ''}',
-                            ratchetLogs: _allEntities,
-                            facRate: entities.isNotEmpty
-                                ? AppConfig.facRateForMonth(
-                                    _monthKey(
-                                      entities.first.loggedAt.year,
-                                      entities.first.loggedAt.month,
-                                    ),
-                                  )
-                                : null,
+                          final ok = await runWithPdfProgress(
+                            context,
+                            () => PdfReportService.exportPdf(
+                              logs: entities,
+                              title: 'Energy Management Report',
+                              subtitle:
+                                  '${entities.length} reading(s) — '
+                                  '${_selection.label}${_meter != null ? ', $_meter' : ''}',
+                              ratchetLogs: _allEntities,
+                              facRate: entities.isNotEmpty
+                                  ? AppConfig.facRateForMonth(
+                                      _monthKey(
+                                        entities.first.loggedAt.year,
+                                        entities.first.loggedAt.month,
+                                      ),
+                                    )
+                                  : null,
+                            ),
                           );
+                          if (!ok) return;
                         } catch (e) {
                           AppLogger.e('PDF export failed', e);
                           if (context.mounted) {
@@ -274,23 +279,27 @@ class _ReportsContentState extends State<_ReportsContent> {
                   onPressed: () async {
                     final entities = _visibleLogs;
                     try {
-                      await PdfReportService.exportPdf(
-                        logs: entities,
-                        title: 'Energy Management Report',
-                        subtitle:
-                            '${entities.length} reading(s) — '
-                            '${_selection.label}${_meter != null ? ', $_meter' : ''}',
-                        companyName: AppConfig.companyName,
-                        ratchetLogs: _allEntities,
-                        facRate: entities.isNotEmpty
-                            ? AppConfig.facRateForMonth(
-                                _monthKey(
-                                  entities.first.loggedAt.year,
-                                  entities.first.loggedAt.month,
-                                ),
-                              )
-                            : null,
+                      final ok = await runWithPdfProgress(
+                        context,
+                        () => PdfReportService.exportPdf(
+                          logs: entities,
+                          title: 'Energy Management Report',
+                          subtitle:
+                              '${entities.length} reading(s) — '
+                              '${_selection.label}${_meter != null ? ', $_meter' : ''}',
+                          companyName: AppConfig.companyName,
+                          ratchetLogs: _allEntities,
+                          facRate: entities.isNotEmpty
+                              ? AppConfig.facRateForMonth(
+                                  _monthKey(
+                                    entities.first.loggedAt.year,
+                                    entities.first.loggedAt.month,
+                                  ),
+                                )
+                              : null,
+                        ),
                       );
+                      if (!ok) return;
                     } catch (e) {
                       AppLogger.e('PDF export failed', e);
                       if (context.mounted) {

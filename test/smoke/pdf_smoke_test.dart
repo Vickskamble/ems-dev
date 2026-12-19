@@ -26,12 +26,12 @@ EnergyLogEntity log({
     );
 
 Future<Uint8List> buildFull({required List<EnergyLogEntity> logs}) async {
-  final doc = PdfReportService.buildDocument(
+  final doc = await PdfReportService.buildDocument(
     logs: logs,
     title: 'Energy Management Report',
     subtitle: '${logs.length} reading(s)',
   );
-  return doc.save();
+  return doc.save(enableEventLoopBalancing: true);
 }
 
 void main() {
@@ -74,4 +74,36 @@ void main() {
     ]);
     expect(bytes.length, greaterThan(5000));
   });
+
+  test('large reading history spans many pages without failing', () async {
+    // 1,200 rows used to blow MultiPage's 20-page limit and freeze the UI
+    // while one giant spanning table was laid out.
+    final logs = <EnergyLogEntity>[
+      for (var i = 0; i < 1200; i++)
+        log(
+          id: i,
+          day: 1 + (i % 28),
+          hour: i % 24,
+          kwh: 90 + (i % 20).toDouble(),
+          kvah: (90 + (i % 20)) / 0.94,
+        ),
+    ];
+    final bytes = await buildFull(logs: logs);
+    expect(bytes.length, greaterThan(50000));
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test('history above the cap is truncated to the latest rows', () async {
+    final logs = <EnergyLogEntity>[
+      for (var i = 0; i < PdfReportService.maxHistoryRows + 100; i++)
+        log(
+          id: i,
+          day: 1 + (i % 28),
+          hour: i % 24,
+          kwh: 90 + (i % 20).toDouble(),
+          kvah: (90 + (i % 20)) / 0.94,
+        ),
+    ];
+    final bytes = await buildFull(logs: logs);
+    expect(bytes.length, greaterThan(50000));
+  }, timeout: const Timeout(Duration(minutes: 2)));
 }

@@ -14,6 +14,7 @@ import '../../core/widgets/app_card.dart';
 import '../../core/widgets/app_section.dart';
 import '../../core/widgets/app_states.dart';
 import '../../core/widgets/month_filter_bar.dart';
+import '../../core/widgets/pdf_export_dialog.dart';
 
 import '../../data/repositories/meter_repository.dart';
 import '../../domain/entities/energy_log_entity.dart';
@@ -323,20 +324,24 @@ class _AnalysisContentState extends State<_AnalysisContent> {
         tooltip: 'Export PDF',
         icon: const Icon(Icons.picture_as_pdf_outlined, size: 18),
         onPressed: () async {
+          final logs = _filtered;
           try {
-            await PdfReportService.exportPdf(
-              logs: _filtered,
-              title: 'Analysis Report',
-              subtitle:
-                  '${_filtered.length} reading(s) — ${_selection.label}',
-              companyName: AppConfig.companyName,
-              ratchetLogs: _entities,
-              facRate: _filtered.isNotEmpty
-                  ? AppConfig.facRateForMonth(
-                      '${_filtered.first.loggedAt.year.toString().padLeft(4, '0')}-${_filtered.first.loggedAt.month.toString().padLeft(2, '0')}',
-                    )
-                  : null,
+            final ok = await runWithPdfProgress(
+              context,
+              () => PdfReportService.exportPdf(
+                logs: logs,
+                title: 'Analysis Report',
+                subtitle: '${logs.length} reading(s) — ${_selection.label}',
+                companyName: AppConfig.companyName,
+                ratchetLogs: _entities,
+                facRate: logs.isNotEmpty
+                    ? AppConfig.facRateForMonth(
+                        '${logs.first.loggedAt.year.toString().padLeft(4, '0')}-${logs.first.loggedAt.month.toString().padLeft(2, '0')}',
+                      )
+                    : null,
+              ),
             );
+            if (!ok) return;
           } catch (e) {
             AppLogger.e('Analysis PDF export failed', e);
             if (mounted) {
