@@ -1,11 +1,11 @@
 # Agent Instructions
 
 ## Deployment (MANDATORY — user rule)
-- After code changes pass tests, do WEB DEPLOY ONLY:
-  1. `dart analyze lib/` must be "No issues found!" (exit 0) before anything.
-  2. `flutter test` must pass.
-  3. Commit + push `main` (GitHub Actions auto-deploys GitHub Pages).
-  4. `flutter build web --release` → robocopy `build/web` -> `C:\Users\PC3\powerems-web` (exclude `.git`) → commit + push `master` (Vercel auto-deploy → app.brilliants.in).
+- THIS IS A DEV-ONLY REPOSITORY. Nothing from EMS-dev is ever deployed to production.
+  - NEVER deploy, build-and-copy to `powerems-web`, push to Vercel/GitHub Pages, or publish anywhere from this repo.
+  - Changes here are only committed + pushed to `Vickskamble/ems-dev` (`main`).
+  - Production deployments happen ONLY from the production repo (`C:\Users\PC3\Energy-Management-System`).
+- NEVER store keys/secrets in this repo: no `.env` values, no `assets/env`, no Android keystore/`key.properties`, no GitHub Actions secrets. CI uses placeholder env only.
 - Do NOT build APK or Windows installer after every change. Build them ONLY when the user explicitly asks.
 
 ## Lint / Typecheck Commands

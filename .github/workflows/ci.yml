@@ -1,4 +1,4 @@
-name: CI — Verify (test + analyze + web build)
+name: CI — Verify (test + analyze)
 
 on:
   push:
@@ -14,10 +14,6 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    env:
-      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-      SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
-      RAZORPAY_KEY_ID: ${{ secrets.RAZORPAY_KEY_ID }}
     steps:
       - uses: actions/checkout@v5
 
@@ -34,12 +30,11 @@ jobs:
           flutter-version: 3.44.4
           cache: true
 
-      - name: Create .env from secrets
+      # Dev repo has NO secrets. Create placeholder env files only so the
+      # asset manifest resolves; real keys are never stored or injected here.
+      - name: Create placeholder env (no secrets)
         run: |
-          echo "SUPABASE_URL=$SUPABASE_URL" >> .env
-          echo "SUPABASE_ANON_KEY=$SUPABASE_ANON_KEY" >> .env
-          echo "RAZORPAY_KEY_ID=$RAZORPAY_KEY_ID" >> .env
-          # pubspec registers assets/env — bundle a copy for the web/asset build.
+          printf 'SUPABASE_URL=https://placeholder.supabase.co\nSUPABASE_ANON_KEY=placeholder\nRAZORPAY_KEY_ID=placeholder\n' > .env
           mkdir -p assets
           cp .env assets/env
 
@@ -51,15 +46,3 @@ jobs:
 
       - name: Static analysis
         run: dart analyze lib/
-
-      - name: Build Web (release)
-        run: flutter build web --release
-        if: success()
-
-      - name: Upload Web Artifact
-        uses: actions/upload-artifact@v4
-        if: success()
-        with:
-          name: web-build
-          path: build/web
-          retention-days: 7
